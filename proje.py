@@ -4,20 +4,15 @@ from datetime import datetime
 import cv2
 import numpy as np
 
-KLASOR, W, H, PHI = "vesikalik_fotograflar", 600, 800, 1.618
+KLASOR, W, H = "vesikalik_fotograflar", 600, 800
 BG, PANEL, YAZI, SOLUK = (38, 42, 48), (50, 55, 63), (232, 236, 242), (165, 173, 185)
-IYI, UYARI, HATA, VURGU, ALTIN = (115, 200, 110), (90, 195, 235), (95, 105, 225), (210, 160, 95), (45, 170, 225)
-CEK = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+IYI, UYARI, HATA, VURGU = (115, 200, 110), (90, 195, 235), (95, 105, 225), (210, 160, 95)
+AP_AD = {0: "Orijinal", 1: "Biyometrik Beyaz", 2: "Vesikalik Mavi", 3: "Studyo Gri", 4: "Koyu Lacivert"}
+AP_RENK = {1: (245, 246, 248), 2: (235, 210, 175), 3: (212, 215, 218), 4: (115, 82, 52)}
 
 
-def yazi(img, metin, konum, renk=YAZI, olcek=0.5, kalin=1, kontur=False):
-    if kontur:
-        cv2.putText(img, metin, konum, cv2.FONT_HERSHEY_SIMPLEX, olcek, (25, 28, 32), kalin + 2, cv2.LINE_AA)
+def yazi(img, metin, konum, renk=YAZI, olcek=0.5, kalin=1):
     cv2.putText(img, metin, konum, cv2.FONT_HERSHEY_SIMPLEX, olcek, renk, kalin, cv2.LINE_AA)
-
-
-def morf_temizle(maske):
-    return cv2.morphologyEx(cv2.morphologyEx(maske, cv2.MORPH_OPEN, CEK), cv2.MORPH_CLOSE, CEK)
 
 
 def isik_dengele(bgr):
@@ -33,6 +28,35 @@ def goruntu_iyilestir(bgr):
     yumusak = cv2.bilateralFilter(bgr, 5, 35, 35)
     bulanik = cv2.GaussianBlur(yumusak, (0, 0), 1.5)
     return cv2.addWeighted(yumusak, 1.45, bulanik, -0.45, 0)
+
+
+def arka_plan_maskesi(bgr):
+    try:
+        kw, kh = W // 2, H // 2
+        kucuk = cv2.resize(bgr, (kw, kh), interpolation=cv2.INTER_AREA)
+        maske = np.full((kh, kw), cv2.GC_PR_BGD, np.uint8)
+        maske[:25, :] = cv2.GC_BGD
+        maske[:int(kh * 0.65), :20] = cv2.GC_BGD
+        maske[:int(kh * 0.65), -20:] = cv2.GC_BGD
+        cv2.ellipse(maske, (kw // 2, int(kh * 0.42)), (int(kw * 0.34), int(kh * 0.32)), 0, 0, 360, cv2.GC_PR_FGD, -1)
+        cv2.ellipse(maske, (kw // 2, kh), (int(kw * 0.55), int(kh * 0.36)), 0, 0, 360, cv2.GC_PR_FGD, -1)
+        cv2.ellipse(maske, (kw // 2, int(kh * 0.44)), (int(kw * 0.16), int(kh * 0.18)), 0, 0, 360, cv2.GC_FGD, -1)
+        maske[int(kh * 0.72):, int(kw * 0.32):int(kw * 0.68)] = cv2.GC_FGD
+        bgd, fgd = np.zeros((1, 65), np.float64), np.zeros((1, 65), np.float64)
+        cv2.grabCut(kucuk, maske, None, bgd, fgd, 5, cv2.GC_INIT_WITH_MASK)
+        onplan = np.where((maske == cv2.GC_FGD) | (maske == cv2.GC_PR_FGD), 255, 0).astype(np.uint8)
+        onplan = cv2.resize(onplan, (W, H), interpolation=cv2.INTER_LINEAR)
+        return cv2.GaussianBlur(onplan, (11, 11), 0).astype(np.float32) / 255.0
+    except cv2.error:
+        return None
+
+
+def arka_plan_uygula(bgr, alpha, ap_mod):
+    if ap_mod == 0 or alpha is None:
+        return bgr
+    arka = np.full((H, W, 3), AP_RENK[ap_mod], np.uint8)
+    a = alpha[:, :, None]
+    return np.clip(bgr.astype(np.float32) * a + arka.astype(np.float32) * (1.0 - a), 0, 255).astype(np.uint8)
 
 
 def kadraj_hesapla(yuz, kw, kh):
@@ -75,85 +99,6 @@ def kalite_kontrol(gri, yuz, kw, kh):
     return {"konum": kon, "isik": isik, "netlik": net, "skor": skor, "ok": isik[2] and net[2] and kon[2]}
 
 
-def altin_oran_analiz(bgr, yuz_bul, goz_bul):
-    gri = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    yuzler = yuz_bul.detectMultiScale(gri, 1.1, 5, minSize=(120, 120))
-    fx, fy, fw, fh = [int(v) for v in max(yuzler, key=lambda b: b[2] * b[3])] if len(yuzler) > 0 else (150, 200, 300, 300)
-
-    _, esik = cv2.threshold(cv2.GaussianBlur(gri[fy:fy + fh, fx:fx + fw], (5, 5), 0), 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    morf = morf_temizle(esik)
-    yarim = morf.shape[1] // 2
-    simetri = float(np.mean(morf[:, :yarim] == cv2.flip(morf[:, morf.shape[1] - yarim:], 1))) * 100.0 if yarim > 0 else 0.0
-
-    cilt = morf_temizle(cv2.inRange(cv2.cvtColor(bgr, cv2.COLOR_BGR2YCrCb), np.array([0, 133, 77], np.uint8), np.array([255, 173, 127], np.uint8)))
-    cy1, cy2 = max(0, fy - int(fh * 0.20)), min(H, fy + int(fh * 1.06))
-    cilt_roi = cilt[cy1:cy2, max(0, fx):min(W, fx + fw)]
-    sat = np.where(np.sum(cilt_roi > 0, axis=1) > fw * 0.18)[0]
-    tepe = max(20, fy - int(fh * 0.30))
-    cene_ham = cy1 + int(sat[-1]) if len(sat) > 15 else fy + int(fh * 1.02)
-    cene = min(H - 20, max(fy + int(fh * 0.94), min(cene_ham, fy + int(fh * 1.06))))
-    oran_yuz = (cene - tepe) / float(max(1, fw))
-
-    goz = goz_cifti_bul(gri, (fx, fy, fw, fh), goz_bul)
-    phi_u = lambda r: max(0.0, min(100.0, 100.0 - abs(r - PHI) / PHI * 100.0))
-    skorlar, oran_goz, oran_dis = [phi_u(oran_yuz), simetri], None, None
-    if goz is not None:
-        s_g, r_g = goz
-        goz_y = (s_g[1] + r_g[1]) / 2.0
-        oran_goz, oran_dis = (cene - goz_y) / max(1.0, float(r_g[0] - s_g[0])), fw / max(1.0, float(r_g[3] - s_g[2]))
-        skorlar.extend([phi_u(oran_goz), phi_u(oran_dis)])
-    else:
-        goz_y = tepe + (cene - tepe) * 0.382
-    return {"yuz": (fx, fy, fw, fh), "tepe": tepe, "cene": cene, "goz_y": int(goz_y), "goz": goz, "oran_yuz": oran_yuz, "oran_goz": oran_goz, "oran_dis": oran_dis, "simetri": simetri, "genel": float(np.mean(skorlar)), "morf": morf, "cilt_roi": cilt_roi}
-
-
-def altin_oran_ciz(img, b):
-    out = img.copy()
-    fx, fy, fw, fh = b["yuz"]
-    cx, tepe, cene, gy = fx + fw // 2, b["tepe"], b["cene"], b["goz_y"]
-    cv2.line(out, (cx, max(10, tepe - 20)), (cx, min(H - 10, cene + 20)), ALTIN, 1, cv2.LINE_AA)
-    cv2.rectangle(out, (fx, tepe), (fx + fw, cene), (95, 145, 185), 1)
-    for yk, et in [(tepe, "Tepe"), (gy, "0.382 / Goz"), (int(tepe + (cene - tepe) * 0.618), "0.618"), (cene, "Cene")]:
-        cv2.line(out, (max(15, fx - 24), yk), (min(W - 15, fx + fw + 24), yk), ALTIN, 1, cv2.LINE_AA)
-        yazi(out, et, (min(W - 105, fx + fw + 28), yk + 4), ALTIN, 0.40, 1, kontur=True)
-    if b["goz"] is not None:
-        s_g, r_g = b["goz"]
-        cv2.line(out, s_g[:2], r_g[:2], IYI, 2, cv2.LINE_AA)
-        for p in (s_g[:2], r_g[:2]):
-            cv2.circle(out, p, 5, IYI, -1, cv2.LINE_AA)
-    cv2.rectangle(out, (14, H - 46), (265, H - 14), (30, 34, 40), -1)
-    yazi(out, f"Phi = 1.618 | Uyum: %{b['genel']:.1f}", (24, H - 25), ALTIN, 0.5)
-    return out
-
-
-def altin_oran_karti(sonuc, b):
-    kart = np.full((H, 1120, 3), BG, np.uint8)
-    kart[:, :W] = altin_oran_ciz(sonuc, b)
-    cv2.rectangle(kart, (620, 20), (1100, H - 20), PANEL, -1)
-    yazi(kart, "ALTIN ORAN ANALIZI (Phi = 1.618)", (650, 76), ALTIN, 0.6, 2)
-    cv2.line(kart, (650, 98), (1070, 98), (75, 82, 92), 1)
-    sat = [
-        ("Yuz Boy / En", f"{b['oran_yuz']:.2f}"),
-        ("Goz-Cene / Goz", f"{b['oran_goz']:.2f}" if b["oran_goz"] else "-"),
-        ("Yuz Eni / Goz Dis", f"{b['oran_dis']:.2f}" if b["oran_dis"] else "-"),
-        ("Yuz Simetrisi", f"%{b['simetri']:.1f}"),
-    ]
-    for i, (ad, dg) in enumerate(sat):
-        yazi(kart, f"{ad}:", (650, 148 + i * 44), SOLUK, 0.52)
-        yazi(kart, dg, (920, 148 + i * 44), YAZI, 0.52)
-    renk = IYI if b["genel"] >= 75 else ALTIN
-    yazi(kart, f"GENEL UYUM: %{b['genel']:.1f}", (650, 360), renk, 0.64, 2)
-    cv2.rectangle(kart, (650, 382), (1070, 406), BG, -1)
-    cv2.rectangle(kart, (650, 382), (650 + int(420 * b["genel"] / 100.0), 406), renk, -1)
-    yazi(kart, "ANALIZ MASKELERI", (650, 476), YAZI, 0.54)
-    for baslik, maske, mx in [("Simetri Maskesi", b["morf"], 655), ("Cilt Maskesi", b["cilt_roi"], 875)]:
-        yazi(kart, baslik, (mx, 510), SOLUK, 0.46)
-        kc = cv2.resize(maske, (190, 190), interpolation=cv2.INTER_AREA) if maske.size > 0 else np.zeros((190, 190), np.uint8)
-        kart[524:714, mx:mx + 190] = cv2.cvtColor(kc, cv2.COLOR_GRAY2BGR)
-        cv2.rectangle(kart, (mx, 524), (mx + 190, 714), (95, 102, 112), 1)
-    return kart
-
-
 def baski_4lu(img):
     b = 30
     sayfa = np.full((2 * H + 3 * b, 2 * W + 3 * b, 3), 245, np.uint8)
@@ -165,35 +110,35 @@ def baski_4lu(img):
     return sayfa
 
 
-def inceleme_ciz(sonuc, stil, isik_acik, iyilestir_acik, net_skor, b, bildirim):
+def inceleme_ciz(sonuc, stil, ap_mod, isik_acik, iyilestir_acik, net_skor, bildirim):
     tuval = np.full((560, 1020, 3), BG, np.uint8)
     cv2.rectangle(tuval, (36, 24), (386, 484), PANEL, -1)
     tuval[34:474, 46:376] = cv2.resize(sonuc, (330, 440), interpolation=cv2.INTER_AREA)
     cv2.rectangle(tuval, (414, 24), (984, 484), PANEL, -1)
     yazi(tuval, "VESIKALIK HAZIR - INCELE VE KAYDET", (438, 56), IYI, 0.62, 2)
-    stiller = {1: "Renkli Vesikalik (BGR)", 2: "Siyah-Beyaz CV (Gri Seviye)", 3: "Altin Oran Kilavuzlu (Phi)"}
+    stiller = {1: "Renkli Vesikalik (BGR)", 2: "Siyah-Beyaz CV (Gri Seviye)"}
     sat = [
         ("Boyut", f"{W} x {H} px (3:4 Oran)"),
         ("Aktif Stil", stiller[stil]),
+        ("Arka Plan (F)", AP_AD[ap_mod]),
         ("CLAHE Isik (L)", "ACIK (LAB)" if isik_acik else "KAPALI"),
         ("Netlik/Bilateral (E)", "ACIK" if iyilestir_acik else "KAPALI"),
-        ("Netlik / Altin Oran", f"{net_skor:.0f} (Laplacian)  |  Phi: %{b['genel']:.1f}"),
-        ("Simetri", f"%{b['simetri']:.1f}  (Otsu + Morfoloji)"),
+        ("Netlik Skoru", f"{net_skor:.0f} (Laplacian)"),
     ]
     for i, (k, v) in enumerate(sat):
         yazi(tuval, f"{k}:", (438, 94 + i * 27), SOLUK, 0.48)
-        yazi(tuval, v, (615, 94 + i * 27), ALTIN if "Altin" in k else YAZI, 0.48)
+        yazi(tuval, v, (615, 94 + i * 27), YAZI, 0.48)
     komutlar = [
         ("[1] Renkli Vesikalik (BGR)", 1),
         ("[2] Siyah-Beyaz CV (Gri Seviye)", 2),
-        ("[3] Altin Oran Kilavuzlu (Phi)", 3),
-        ("[S] Tekli Kaydet   [B] 4'lu Baski   [A] Analiz Karti", -1),
-        ("[R] Yeniden Cek    [L] Isik         [E] Netlik/Temizleme", -2),
+        ("[S] Tekli Kaydet   [B] 4'lu Baski Sablonu", -1),
+        ("[F] Arka Plan Degistir   [L] Isik   [E] Netlik", -2),
+        ("[R] Yeniden Cek", -2),
     ]
     for i, (m, kod) in enumerate(komutlar):
-        yazi(tuval, m, (438, 290 + i * 32), VURGU if kod == stil else IYI if kod == -1 else UYARI if kod == -2 else YAZI, 0.48)
+        yazi(tuval, m, (438, 286 + i * 32), VURGU if kod == stil else IYI if kod == -1 else UYARI if kod == -2 else YAZI, 0.48)
     cv2.line(tuval, (0, 506), (1020, 506), (70, 76, 86), 1)
-    yazi(tuval, "[1/2/3] Stil  [L] Isik  [E] Netlik  [S] Tekli  [B] 4'lu Baski  [A] Analiz Karti  [R] Yeni  [Q] Cikis", (18, 540), YAZI, 0.45)
+    yazi(tuval, "[1/2] Stil  [F] Arka Plan  [L] Isik  [E] Netlik  [S] Tekli  [B] 4'lu Baski  [R] Yeni  [Q] Cikis", (18, 540), YAZI, 0.45)
     if bildirim:
         cv2.rectangle(tuval, (24, 16), (620, 54), (45, 95, 55), -1)
         yazi(tuval, bildirim, (36, 41), (238, 248, 238), 0.54, 2)
@@ -212,10 +157,10 @@ def main():
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
 
-    pencere, mod, stil = "Vesikalik ve Altin Oran Studyosu", "CANLI", 1
-    kutu, kayip, isik_acik, iyilestir_acik, altin_kilavuz = None, 0, True, True, True
+    pencere, mod, stil = "Vesikalik Studyosu", "CANLI", 1
+    kutu, kayip, isik_acik, iyilestir_acik = None, 0, True, True
     sayac_bitis, bildirim, bildirim_sure = None, "", 0
-    ham_k, son_skor, son_bilgi = None, 0.0, None
+    ham_k, son_skor, son_maske, ap_mod = None, 0.0, None, 0
 
     while True:
         if mod == "CANLI":
@@ -246,15 +191,6 @@ def main():
                 x1, y1, x2, y2 = [int(v) for v in kutu]
                 sx1, sy1, sx2, sy2 = int(x1 * gw / kw), int(y1 * gh / kh), int(x2 * gw / kw), int(y2 * gh / kh)
                 cv2.rectangle(sol, (sx1, sy1), (sx2, sy2), IYI if (analiz and analiz["ok"]) else UYARI, 2)
-                if altin_kilavuz:
-                    phi_y = int(sy1 + (sy2 - sy1) * 0.382)
-                    cv2.line(sol, (sx1, phi_y), (sx2, phi_y), ALTIN, 1, cv2.LINE_AA)
-                    cv2.line(sol, ((sx1 + sx2) // 2, sy1), ((sx1 + sx2) // 2, sy2), ALTIN, 1, cv2.LINE_AA)
-                    if canli_goz is not None:
-                        p1, p2 = [(int(g[0] * gw / kw), int(g[1] * gh / kh)) for g in canli_goz]
-                        cv2.line(sol, p1, p2, ALTIN, 1, cv2.LINE_AA)
-                        for p in (p1, p2):
-                            cv2.circle(sol, p, 4, ALTIN, -1, cv2.LINE_AA)
                 parca = ham[y1:y2, x1:x2]
                 if parca.size > 0:
                     kesit = cv2.resize(parca, (W, H), interpolation=cv2.INTER_CUBIC if parca.shape[1] < W else cv2.INTER_AREA)
@@ -289,8 +225,8 @@ def main():
                     yazi(tuval, f"{ad}:", (gw + 28, 350 + i * 24), SOLUK, 0.48)
                     yazi(tuval, dg, (gw + 98, 350 + i * 24), rk, 0.48)
 
-            yazi(tuval, f"Isik(L):{'ACIK' if isik_acik else 'KAP'}  Kilavuz(G):{'ACIK' if altin_kilavuz else 'KAP'}", (gw + 24, gh - 22), SOLUK, 0.43)
-            yazi(tuval, "[BOSLUK] 3 sn Cek  [ENTER] Aninda  [L] Isik  [G] Altin Kilavuz  [Q] Cikis", (18, gh + 34), YAZI, 0.48)
+            yazi(tuval, f"Isik(L): {'ACIK' if isik_acik else 'KAPALI'}", (gw + 24, gh - 22), SOLUK, 0.43)
+            yazi(tuval, "[BOSLUK] 3 sn Cek  [ENTER] Aninda  [L] Isik  [Q] Cikis", (18, gh + 34), YAZI, 0.48)
             cv2.imshow(pencere, tuval)
 
             tus = cv2.waitKey(1) & 0xFF
@@ -300,8 +236,6 @@ def main():
                 break
             elif tus == ord("l"):
                 isik_acik = not isik_acik
-            elif tus == ord("g"):
-                altin_kilavuz = not altin_kilavuz
             elif tus in (ord(" "), ord("c")) and kesit is not None and sayac_bitis is None:
                 sayac_bitis = time.time() + 3.0
             elif tus in (13, 10) and kesit is not None:
@@ -309,17 +243,18 @@ def main():
 
             if cekim and kesit is not None:
                 ham_k, son_skor = kesit.copy(), analiz["skor"] if analiz else 0.0
-                son_bilgi = altin_oran_analiz(isik_dengele(ham_k) if isik_acik else ham_k, yuz_bul, goz_bul)
-                stil, bildirim, bildirim_sure, mod = 1, "", 0, "INCELEME"
+                son_maske = arka_plan_maskesi(ham_k)
+                stil, ap_mod, bildirim, bildirim_sure, mod = 1, 0, "", 0, "INCELEME"
         else:
             temel = ham_k.copy()
             if isik_acik:
                 temel = isik_dengele(temel)
             if iyilestir_acik:
                 temel = goruntu_iyilestir(temel)
+            temel = arka_plan_uygula(temel, son_maske, ap_mod)
 
-            sonuc = cv2.cvtColor(cv2.cvtColor(temel, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR) if stil == 2 else altin_oran_ciz(temel, son_bilgi) if stil == 3 else temel
-            cv2.imshow(pencere, inceleme_ciz(sonuc, stil, isik_acik, iyilestir_acik, son_skor, son_bilgi, bildirim if bildirim_sure > 0 else ""))
+            sonuc = cv2.cvtColor(cv2.cvtColor(temel, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR) if stil == 2 else temel
+            cv2.imshow(pencere, inceleme_ciz(sonuc, stil, ap_mod, isik_acik, iyilestir_acik, son_skor, bildirim if bildirim_sure > 0 else ""))
             bildirim_sure = max(0, bildirim_sure - 1)
 
             tus = cv2.waitKey(30) & 0xFF
@@ -329,20 +264,18 @@ def main():
                 break
             elif tus in (ord("r"), 27):
                 mod = "CANLI"
-            elif tus in (ord("1"), ord("2"), ord("3")):
+            elif tus in (ord("1"), ord("2")):
                 stil = tus - ord("0")
+            elif tus == ord("f"):
+                ap_mod = (ap_mod + 1) % len(AP_AD)
             elif tus == ord("e"):
                 iyilestir_acik = not iyilestir_acik
             elif tus == ord("l"):
                 isik_acik = not isik_acik
-                son_bilgi = altin_oran_analiz(isik_dengele(ham_k) if isik_acik else ham_k, yuz_bul, goz_bul)
-            elif tus in (ord("s"), ord("b"), ord("a")):
+            elif tus in (ord("s"), ord("b")):
                 zaman = datetime.now().strftime("%Y%m%d_%H%M%S")
-                if tus == ord("a"):
-                    dosya, cikti = f"altin_oran_analiz_{zaman}.jpg", altin_oran_karti(temel, son_bilgi)
-                else:
-                    etiket = {1: "renkli", 2: "gri_cv", 3: "altin_oran"}[stil]
-                    dosya, cikti = f"vesikalik_{'4lu_' if tus == ord('b') else ''}{etiket}_{zaman}.jpg", baski_4lu(sonuc) if tus == ord("b") else sonuc
+                etiket = {1: "renkli", 2: "gri_cv"}[stil]
+                dosya, cikti = f"vesikalik_{'4lu_' if tus == ord('b') else ''}{etiket}_{zaman}.jpg", baski_4lu(sonuc) if tus == ord("b") else sonuc
                 cv2.imwrite(os.path.join(KLASOR, dosya), cikti, [cv2.IMWRITE_JPEG_QUALITY, 95])
                 bildirim, bildirim_sure = f"KAYDEDILDI: {dosya}", 40
                 print(f"Kaydedildi: {os.path.join(KLASOR, dosya)}")
